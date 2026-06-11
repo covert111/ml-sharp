@@ -1,0 +1,92 @@
+name: Process Images with SHARP
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_url:
+        description: 'URL of image to process'
+        required: false
+        type: string
+  push:
+    paths:
+      - 'input_images/**'
+    branches:
+      - main
+
+jobs:
+  process:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.13'
+          cache: 'pip'
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libopenblas-dev liblapack-dev libblas-dev ffmpeg
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          pip install -r requirements.txt
+
+      - name: Create directories
+        run: |
+          mkdir -p input_images
+          mkdir -p output_gaussians
+
+      - name: Download image if URL provided
+        if: github.event.inputs.image_url
+        run: |
+          wget "${{ github.event.inputs.image_url }}" -O input_images/manual_input.jpg || curl -L "${{ github.event.inputs.image_url }}" -o input_images/manual_input.jpg
+
+      - name: Run SHARP inference
+        run: |
+          sharp predict -i input_images -o output_gaussians
+        continue-on-error: true
+
+      - name: Generate report
+        run: |
+          cat > output_gaussians/RESULTS.md << 'EOF'
+          # SHARP Processing Results
+          
+          **Timestamp**: $(date)
+          **Workflow**: ${{ github.workflow }}
+          **Run ID**: ${{ github.run_id }}
+          
+          ## Output Files
+          
+          The following 3D Gaussian Splats were generated:
+          
+          EOF
+          
+          if [ -d "output_gaussians" ] && [ "$(ls -A output_gaussians)" ]; then
+            ls -lh output_gaussians/ >> output_gaussians/RESULTS.md
+          else
+            echo "No results generated" >> output_gaussians/RESULTS.md
+          fi
+
+      - name: Commit results
+        run: |
+          git config user.name "SHARP Automation"
+          git config user.email "action@github.com"
+          git add output_gaussians/ || true
+          git commit -m "SHARP processing results from run ${{ github.run_id }}" || echo "No changes to commit"
+          git push
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: sharp-output
+          path: output_gaussians/
+          retention-days: 30
